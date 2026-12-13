@@ -5,7 +5,7 @@ import { useGetVideoByExternalId, Video } from "@/app/hooks/useVideos";
 import { formatBytes, mediaSrc } from "@/app/util/util";
 import { Avatar, Box, Divider, Tooltip, Text, Group, Badge, Button, rem } from "@mantine/core";
 import classes from "./TitleBar.module.css";
-import { IconCalendarEvent, IconDatabase, IconLock, IconNotes, IconUser, IconUsers } from "@tabler/icons-react";
+import { IconCalendarEvent, IconDatabase, IconDownload, IconLock, IconNotes, IconUser, IconUsers } from "@tabler/icons-react";
 import dayjs from "dayjs";
 import VideoMenu from "./Menu";
 import useAuthStore from "@/app/store/useAuthStore";
@@ -18,9 +18,33 @@ interface Params {
   onEditNotes?: () => void;
 }
 
+// A finished single-file video can be downloaded straight from its media
+// path. HLS archives are many segment files, so there is no one file to save.
+const isDownloadable = (video: Video): boolean =>
+  video.status === ArchiveStatus.Completed &&
+  !!video.video_path &&
+  !video.video_path.toLowerCase().endsWith(".m3u8");
+
+// "Channel - 2026-12-11 - Title.mp4", without characters that are invalid in
+// file names on common systems.
+const downloadFileName = (video: Video): string => {
+  const ext = video.video_path.split(".").pop() || "mp4";
+  const channel = video.edges.channel.display_name || video.edges.channel.name;
+  const date = dayjs(video.streamed_at).format("YYYY-MM-DD");
+  const title = Array.from(video.title || video.ext_id).slice(0, 120).join("");
+  const name = Array.from(`${channel} - ${date} - ${title}`)
+    .filter((ch) => ch >= " " && ch !== "\u007f" && !'\\/:*?"<>|'.includes(ch))
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/, "");
+  return `${name || video.ext_id}.${ext}`;
+};
+
 const VideoTitleBar = ({ video, onEditNotes }: Params) => {
   const t = useTranslations("VideoComponents");
   const hasPermission = useAuthStore(state => state.hasPermission);
+  const isLoggedIn = useAuthStore(state => state.isLoggedIn);
 
   const { data: clipFullVideo } = useGetVideoByExternalId(video.clip_ext_vod_id)
 
@@ -143,6 +167,21 @@ const VideoTitleBar = ({ video, onEditNotes }: Params) => {
                 onClick={onEditNotes}
               >
                 {t("notesTitle")}
+              </Button>
+            </Box>
+          )}
+
+          {isLoggedIn && isDownloadable(video) && (
+            <Box mt={5} mr={5}>
+              <Button
+                component="a"
+                href={mediaSrc(video.video_path)}
+                download={downloadFileName(video)}
+                variant="default"
+                size="xs"
+                leftSection={<IconDownload size={14} />}
+              >
+                {t("downloadButton")}
               </Button>
             </Box>
           )}

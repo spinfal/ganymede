@@ -879,6 +879,7 @@
     "errorLoadingChatHistogram": "Error loading chat histogram",
     "chatHistogramTitle": "Chat Histogram",
     "notesTitle": "Notes",
+    "downloadButton": "Download",
     "notesPlaceholder": "Why did you keep this VOD? Record memorable moments here... (Markdown supported)",
     "notesEmpty": "No notes yet.",
     "notesAddButton": "Add Notes",
