@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -36,6 +37,72 @@ func TestMoveFileCopyFallback(t *testing.T) {
 	if string(got) != string(content) {
 		t.Fatalf("destination content = %q; want %q", got, content)
 	}
+	if _, err := os.Stat(dest + ".partial"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial file should be renamed into place, stat error: %v", err)
+	}
+}
+
+// Fork: the copy goes through a .partial file in several buffer-sized chunks
+// and replaces an existing destination only once it is complete.
+func TestMoveFileCopyFallbackLargeFileReplacesDestination(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.mp4")
+	dest := filepath.Join(dir, "dest.mp4")
+	content := make([]byte, 9<<20+123)
+	for i := range content {
+		content[i] = byte(i * 7)
+	}
+	if err := os.WriteFile(source, content, 0644); err != nil {
+		t.Fatalf("failed to write source file: %v", err)
+	}
+	if err := os.WriteFile(dest, []byte("older copy"), 0644); err != nil {
+		t.Fatalf("failed to write existing destination: %v", err)
+	}
+
+	err := moveFile(context.Background(), source, dest, func(string, string) error {
+		return errors.New("cross-device link")
+	})
+	if err != nil {
+		t.Fatalf("moveFile returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("failed to read destination file: %v", err)
+	}
+	if !bytes.Equal(got, content) {
+		t.Fatalf("destination has %d bytes, want the %d source bytes", len(got), len(content))
+	}
+	if _, err := os.Stat(source); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("source should be removed after successful copy, stat error: %v", err)
+	}
+}
+
+func TestMoveFileFailedCopyKeepsExistingDestination(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.mp4")
+	dest := filepath.Join(dir, "dest.mp4")
+	if err := os.WriteFile(source, []byte("video data"), 0644); err != nil {
+		t.Fatalf("failed to write source file: %v", err)
+	}
+	if err := os.WriteFile(dest, []byte("older copy"), 0644); err != nil {
+		t.Fatalf("failed to write existing destination: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := moveFile(ctx, source, dest, func(string, string) error {
+		return errors.New("rename failed")
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("moveFile error = %v; want context.Canceled", err)
+	}
+	if got, _ := os.ReadFile(dest); string(got) != "older copy" {
+		t.Fatalf("existing destination changed to %q", got)
+	}
+	if _, statErr := os.Stat(dest + ".partial"); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("partial file should be removed, stat error: %v", statErr)
+	}
 }
 
 func TestMoveFilePreservesCopyError(t *testing.T) {
@@ -63,6 +130,9 @@ func TestMoveFilePreservesCopyError(t *testing.T) {
 	}
 	if _, statErr := os.Stat(dest); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("partial destination should be removed, stat error: %v", statErr)
+	}
+	if _, statErr := os.Stat(dest + ".partial"); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("partial file should be removed, stat error: %v", statErr)
 	}
 }
 

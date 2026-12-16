@@ -245,7 +245,16 @@ func moveFile(ctx context.Context, source, dest string, rename func(string, stri
 		}
 	}()
 
-	destFile, err := os.Create(dest)
+	srcInfo, err := srcFile.Stat()
+	if err != nil {
+		return fmt.Errorf("failed to stat source file: %w", err)
+	}
+
+	// Fork: copy to a .partial file beside the destination and rename it into
+	// place only once complete, so the destination name never holds a
+	// half-copied file, not even after a crash mid-copy.
+	partial := dest + ".partial"
+	destFile, err := os.Create(partial)
 	if err != nil {
 		return fmt.Errorf("failed to create destination file: %w", err)
 	}
@@ -261,14 +270,21 @@ func moveFile(ctx context.Context, source, dest string, rename func(string, stri
 		if moved {
 			return
 		}
-		if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(partial); err != nil && !os.IsNotExist(err) {
 			log.Error().Err(err).Msg("error removing incomplete destination file")
 		}
 	}()
 
-	// Use io.Copy with context to respect cancellation
-	if _, err := io.Copy(destFile, &contextReader{ctx: ctx, r: srcFile}); err != nil {
+	// Use io.CopyBuffer with context to respect cancellation. Fork: 4 MiB
+	// chunks instead of io.Copy's 32 KiB mean far fewer round trips to network
+	// storage. Wrapping destFile hides (*os.File).ReadFrom, which would
+	// otherwise make CopyBuffer ignore the buffer.
+	copied, err := io.CopyBuffer(struct{ io.Writer }{destFile}, &contextReader{ctx: ctx, r: srcFile}, make([]byte, 4<<20))
+	if err != nil {
 		return fmt.Errorf("failed to copy file: %w", err)
+	}
+	if copied != srcInfo.Size() {
+		return fmt.Errorf("failed to copy file: copied %d of %d bytes", copied, srcInfo.Size())
 	}
 
 	// Close the source before attempting to remove it
@@ -286,6 +302,9 @@ func moveFile(ctx context.Context, source, dest string, rename func(string, stri
 	destFile = nil
 	if closeErr != nil {
 		return fmt.Errorf("failed to close destination file: %w", closeErr)
+	}
+	if err := os.Rename(partial, dest); err != nil {
+		return fmt.Errorf("failed to rename finished copy into place: %w", err)
 	}
 	moved = true
 
