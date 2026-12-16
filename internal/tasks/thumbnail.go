@@ -10,7 +10,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/zibbp/ganymede/ent"
 	"github.com/zibbp/ganymede/internal/config"
 	"github.com/zibbp/ganymede/internal/exec"
 	"github.com/zibbp/ganymede/internal/storagetemplate"
@@ -109,6 +111,13 @@ func (w GenerateSpriteThumbnailWorker) Work(ctx context.Context, job *river.Job[
 	if err != nil {
 		return err
 	}
+	return generateSpriteThumbnails(ctx, logger, video, video.VideoPath)
+}
+
+// generateSpriteThumbnails makes the sprite thumbnails for video from the
+// video file at sourcePath and records them on the video. Fork: sourcePath is
+// the local temp copy when MoveVideoWorker calls this before the move.
+func generateSpriteThumbnails(ctx context.Context, logger zerolog.Logger, video *ent.Vod, sourcePath string) error {
 	videoChannel := video.QueryChannel()
 	channel, err := videoChannel.Only(ctx)
 	if err != nil {
@@ -124,6 +133,8 @@ func (w GenerateSpriteThumbnailWorker) Work(ctx context.Context, job *river.Job[
 	if err != nil {
 		return err
 	}
+	// Fork: also clean up when a step fails.
+	defer func() { _ = os.RemoveAll(tmpThumbnailsDirectory) }()
 
 	// Derive rootVideoPath from the stored ThumbnailPath (which is always at
 	// {rootVideoPath}/{fileName}-thumbnail.jpg) rather than re-resolving the
@@ -173,7 +184,7 @@ func (w GenerateSpriteThumbnailWorker) Work(ctx context.Context, job *river.Job[
 
 	// Create thumbnails
 	generateThumbnailsConfig := exec.GenerateThumbnailsInput{
-		Video:        video.VideoPath,
+		Video:        sourcePath,
 		Duration:     video.Duration,
 		ThumbnailDir: tmpThumbnailsDirectory,
 		Interval:     thumbnailInterval,

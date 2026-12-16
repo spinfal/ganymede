@@ -324,6 +324,8 @@ func (w MoveVideoWorker) Work(ctx context.Context, job *river.Job[MoveVideoArgs]
 		return err
 	}
 
+	generateSprites := !dbItems.Video.SpriteThumbnailsEnabled && config.Get().Archive.GenerateSpriteThumbnails
+
 	// move standard video
 	if dbItems.Video.VideoHlsPath == "" {
 		// Standard (non-HLS) video move source is the finalized converted MP4.
@@ -333,6 +335,17 @@ func (w MoveVideoWorker) Work(ctx context.Context, job *river.Job[MoveVideoArgs]
 		if utils.FileExists(tmpVideoPath) {
 			if err := validateNonEmptyFile(tmpVideoPath, "video move source"); err != nil {
 				return err
+			}
+			// Fork: make the sprite thumbnails from the local copy before the
+			// move. Made afterwards, every thumbnail's ffmpeg run re-reads the
+			// MP4 index from network storage (tens of GB for a long stream).
+			// On failure the sprite task is queued after the move as before.
+			if generateSprites {
+				if err := generateSpriteThumbnails(ctx, logger, &dbItems.Video, tmpVideoPath); err != nil {
+					logger.Warn().Err(err).Msg("sprite thumbnails from the local copy failed; queueing them after the move")
+				} else {
+					generateSprites = false
+				}
 			}
 			if err := utils.MoveFile(ctx, tmpVideoPath, dbItems.Video.VideoPath); err != nil {
 				return err
@@ -393,7 +406,7 @@ func (w MoveVideoWorker) Work(ctx context.Context, job *river.Job[MoveVideoArgs]
 		logger.Debug().Msg("queueing task to regenerate static thumbnail")
 		next = append(next, transactionalJob{Args: GenerateStaticThumbnailArgs{VideoId: dbItems.Video.ID.String()}})
 	}
-	if !dbItems.Video.SpriteThumbnailsEnabled && config.Get().Archive.GenerateSpriteThumbnails {
+	if generateSprites {
 		logger.Debug().Msg("queueing task to generate sprite thumbnails")
 		next = append(next, transactionalJob{Args: GenerateSpriteThumbnailArgs{VideoId: dbItems.Video.ID.String()}})
 	}
