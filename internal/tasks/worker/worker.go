@@ -113,6 +113,7 @@ func NewRiverWorker(input RiverWorkerInput) (*RiverWorkerClient, error) {
 			tasks.QueueChatDownload:             {MaxWorkers: input.ChatDownloadWorkers},
 			tasks.QueueChatRender:               {MaxWorkers: input.ChatRenderWorkers},
 			tasks.QueueGenerateThumbnailSprites: {MaxWorkers: input.SpriteThumbnailWorkers},
+			tasks.QueueVideoMove:                {MaxWorkers: 1},
 		},
 		Workers:         workers,
 		Middleware:      []rivertype.Middleware{archiveMiddleware},

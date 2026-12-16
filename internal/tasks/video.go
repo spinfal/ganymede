@@ -286,7 +286,7 @@ func (MoveVideoArgs) Kind() string { return string(utils.TaskMoveVideo) }
 func (args MoveVideoArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{
 		MaxAttempts: 5,
-		Queue:       "default",
+		Queue:       QueueVideoMove,
 		Tags:        []string{"archive"},
 		UniqueOpts:  archiveUniqueOpts(),
 	}

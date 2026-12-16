@@ -69,6 +69,9 @@ var (
 	QueueChatDownload             = "chat-download"
 	QueueChatRender               = "chat-render"
 	QueueGenerateThumbnailSprites = "generate-thumbnail-sprites"
+	// Fork: video moves run one at a time. Parallel copies to slow network
+	// storage only split its bandwidth, so each video landed later.
+	QueueVideoMove = "video-move"
 )
 
 type ArchiveVideoInput struct {
