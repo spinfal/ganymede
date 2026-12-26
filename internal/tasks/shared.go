@@ -166,6 +166,12 @@ func getDatabaseItems(ctx context.Context, entClient *ent.Client, queueId uuid.U
 	if err != nil {
 		return nil, err
 	}
+	if queue.Edges.Vod == nil {
+		return nil, fmt.Errorf("queue %s has no associated vod", queueId)
+	}
+	if err := vods_utility.ValidateVodEntityPaths(queue.Edges.Vod); err != nil {
+		return nil, fmt.Errorf("validate vod paths: %w", err)
+	}
 
 	qC := queue.Edges.Vod.QueryChannel()
 	channel, err := qC.Only(ctx)
@@ -738,6 +744,9 @@ func updateVideoStorageSize(ctx context.Context, logger zerolog.Logger, store *d
 		logger.Warn().Msgf("video %s has no video path, skipping storage size update", video.ID)
 		return nil // Skip if no video path
 	}
+	if err := vods_utility.ValidateVodEntityPaths(video); err != nil {
+		return fmt.Errorf("invalid video paths: %w", err)
+	}
 	directory := filepath.Dir(video.VideoPath)
 	// If VideoHlsPath is set, the actual video files are in a parent directory, so go up one more level.
 	if video.VideoHlsPath != "" {
@@ -882,4 +891,21 @@ func (w UpdateChannelStorageUsageWorker) Work(ctx context.Context, job *river.Jo
 
 	logger.Info().Msg("task completed")
 	return nil
+}
+
+// PlatformForChannel returns the platform implementation that owns channel.
+func PlatformForChannel(ctx context.Context, channel *ent.Channel) (platform.Platform, error) {
+	if channel == nil || channel.Platform == "" || channel.Platform == utils.PlatformTwitch {
+		return PlatformFromContext(ctx)
+	}
+	platforms, ok := ctx.Value(tasks_shared.PlatformsKey).(platform.Registry)
+	if !ok {
+		return nil, errors.New("platform registry not found in context")
+	}
+	return platforms.Get(channel.Platform)
+}
+
+// channelLogin returns the platform login used for API calls.
+func channelLogin(channel *ent.Channel) string {
+	return platform.ChannelLogin(channel.Name, channel.ExtLogin)
 }

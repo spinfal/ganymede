@@ -13,6 +13,7 @@ import (
 	osExec "os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -123,6 +124,19 @@ func appendFFmpegLiveOutputStreamArgs(args []string, audioOnly bool) []string {
 		"-ignore_unknown",
 		"-c", "copy",
 	)
+}
+
+func liveCaptureQuality(target string, qualities []string, isKick bool) (string, bool) {
+	quality := utils.SelectClosestQuality(target, qualities)
+	if quality == "audio" {
+		quality = "audio_only"
+	}
+	audioOnly := quality == "audio_only"
+	// Kick may only publish muxed renditions. Map just the audio from the smallest one.
+	if isKick && audioOnly && !slices.Contains(qualities, quality) {
+		quality = utils.SelectClosestQuality("160p", qualities)
+	}
+	return quality, audioOnly
 }
 
 // buildLiveHlsCaptureFFmpegArgs returns ffmpeg args for live HLS (fmp4) capture.
@@ -319,7 +333,9 @@ func DownloadTwitchVideo(ctx context.Context, video ent.Vod) (err error) {
 	return nil
 }
 
-func DownloadTwitchLiveVideo(ctx context.Context, video ent.Vod, channel ent.Channel, startChat chan bool) (err error) {
+// onCaptureStart, if non-nil, receives the stream's program date-time of the
+// first captured segment (Kick only).
+func DownloadTwitchLiveVideo(ctx context.Context, video ent.Vod, channel ent.Channel, startChat chan bool, onCaptureStart func(time.Time)) (err error) {
 	video.Edges.Channel = &channel
 	env := config.GetEnvConfig()
 	taskLog, err := openTaskLog(env.LogsDir, video.ID.String(), "video", string(utils.TaskDownloadLiveVideo))
@@ -345,7 +361,9 @@ func DownloadTwitchLiveVideo(ctx context.Context, video ent.Vod, channel ent.Cha
 	twitchURL := utils.CreateTwitchURL(video.ExtID, video.Type, channel.Name)
 
 	// Handle proxy setting
-	proxyEnabled := config.Get().Livestream.ProxyEnabled
+	// Twitch HLS proxies do not apply to other platforms.
+	isKick := channel.Platform == utils.PlatformKick
+	proxyEnabled := config.Get().Livestream.ProxyEnabled && !isKick
 	whitelistedChannels := config.Get().Livestream.ProxyWhitelist // list of channels that are whitelisted from using proxy
 	if proxyEnabled {
 		if utils.Contains(whitelistedChannels, channel.Name) {
@@ -376,7 +394,13 @@ func DownloadTwitchLiveVideo(ctx context.Context, video ent.Vod, channel ent.Cha
 		}
 	}
 
-	if !proxyFound {
+	if !proxyFound && isKick {
+		kc := platform.NewKickConnection()
+		masterPlaylist, err = kc.GetLiveMasterPlaylist(ctx, platform.ChannelLogin(channel.Name, channel.ExtLogin))
+		if err != nil {
+			return fmt.Errorf("failed to get kick stream: %w", err)
+		}
+	} else if !proxyFound {
 		tc := &platform.TwitchConnection{}
 		masterPlaylist, err = tc.GetStream(ctx, channel.Name)
 		if err != nil {
@@ -395,14 +419,8 @@ func DownloadTwitchLiveVideo(ctx context.Context, video ent.Vod, channel ent.Cha
 		log.Debug().Str("quality", b).Str("quality_uri", a).Msg("quality uri")
 	}
 
-	closestQuality := utils.SelectClosestQuality(video.Resolution, qualities)
-	log.Info().Str("requested_quality", video.Resolution).Msgf("selected closest quality %s", closestQuality)
-
-	if closestQuality == "audio" {
-		closestQuality = "audio_only"
-	}
-
-	audioOnly := closestQuality == "audio_only"
+	closestQuality, audioOnly := liveCaptureQuality(video.Resolution, qualities, isKick)
+	log.Info().Str("requested_quality", video.Resolution).Str("input_quality", closestQuality).Bool("audio_only", audioOnly).Msg("selected live rendition")
 
 	// Live temp capture is HLS (fmp4); MP4 is exported later if configured.
 	if err := utils.CreateDirectory(video.TmpVideoHlsPath); err != nil {
@@ -415,6 +433,9 @@ func DownloadTwitchLiveVideo(ctx context.Context, video ent.Vod, channel ent.Cha
 		return err
 	}
 	defer recoveryProxy.Close()
+	if isKick && onCaptureStart != nil {
+		recoveryProxy.setFirstMediaHook(onCaptureStart)
+	}
 	inputURI, err := recoveryProxy.playlistURL(qualitiesURI[closestQuality])
 	if err != nil {
 		return fmt.Errorf("prepare live HLS source: %w", err)
@@ -691,7 +712,7 @@ func ConvertVideoToHLS(ctx context.Context, video ent.Vod) (err error) {
 	playlistPath := filepath.Join(video.TmpVideoHlsPath, captureID+"-video.m3u8")
 	segmentPattern := filepath.Join(video.TmpVideoHlsPath, captureID+"_segment%06d.m4s")
 	initFilename := fmt.Sprintf("%s_init.mp4", captureID)
-	ffmpegArgs := []string{"-y", "-hide_banner", "-i", video.TmpVideoConvertPath, "-c", "copy", "-start_number", "0", "-hls_time", "10", "-hls_list_size", "0", "-hls_playlist_type", "event", "-hls_flags", "append_list+independent_segments", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", initFilename, "-hls_segment_filename", segmentPattern, "-f", "hls", playlistPath}
+	ffmpegArgs := []string{"-y", "-hide_banner", "-protocol_whitelist", "file,pipe", "-i", video.TmpVideoConvertPath, "-c", "copy", "-start_number", "0", "-hls_time", "10", "-hls_list_size", "0", "-hls_playlist_type", "event", "-hls_flags", "append_list+independent_segments", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", initFilename, "-hls_segment_filename", segmentPattern, "-f", "hls", playlistPath}
 
 	log.Debug().Str("video_id", video.ID.String()).Str("cmd", strings.Join(ffmpegArgs, " ")).Msgf("running ffmpeg")
 
@@ -730,7 +751,7 @@ func ConvertVideoToHLS(ctx context.Context, video ent.Vod) (err error) {
 }
 
 func buildHlsToMp4FFmpegArgs(video ent.Vod, playlistPath, exportPath, configFfmpegArgs string, normalizeTimestamps bool, starts []mediaStreamStart) []string {
-	args := []string{"-y", "-hide_banner", "-i", playlistPath, "-map", "0", "-dn", "-ignore_unknown", "-c", "copy", "-f", "mp4", "-avoid_negative_ts", "make_non_negative", "-movflags", "+faststart", "-metadata", "title=" + video.Title}
+	args := []string{"-y", "-hide_banner", "-protocol_whitelist", "file,pipe", "-i", playlistPath, "-map", "0", "-dn", "-ignore_unknown", "-c", "copy", "-f", "mp4", "-avoid_negative_ts", "make_non_negative", "-movflags", "+faststart", "-metadata", "title=" + video.Title}
 	args = append(args, strings.Fields(configFfmpegArgs)...)
 	args = appendMediaTimestampArgs(args, starts, normalizeTimestamps)
 	return append(args, exportPath)
@@ -870,6 +891,7 @@ type segmentPacketProbe struct {
 func probeSegmentPacketDuration(ctx context.Context, miniPlaylistPath string) (float64, error) {
 	cmd := osExec.CommandContext(ctx, "ffprobe",
 		"-v", "error",
+		"-protocol_whitelist", "file,pipe",
 		"-show_entries", "packet=pts_time,stream_index",
 		"-of", "json",
 		miniPlaylistPath,
@@ -1073,7 +1095,7 @@ func normalizedPostProcessVideoFFmpegArgs(video ent.Vod, configFfmpegArgs string
 
 func buildPostProcessVideoFFmpegArgs(video ent.Vod, configFfmpegArgs string, normalizeTimestamps bool, starts []mediaStreamStart) []string {
 	arr := strings.Fields(configFfmpegArgs)
-	ffmpegArgs := []string{"-y", "-hide_banner", "-fflags", "+genpts", "-i", video.TmpVideoDownloadPath, "-map", "0", "-dn", "-ignore_unknown", "-c", "copy", "-f", "mp4", "-avoid_negative_ts", "make_non_negative"}
+	ffmpegArgs := []string{"-y", "-hide_banner", "-protocol_whitelist", "file,pipe", "-fflags", "+genpts", "-i", video.TmpVideoDownloadPath, "-map", "0", "-dn", "-ignore_unknown", "-c", "copy", "-f", "mp4", "-avoid_negative_ts", "make_non_negative"}
 	ffmpegArgs = append(ffmpegArgs, "-bsf:a", "aac_adtstoasc")
 	ffmpegArgs = append(ffmpegArgs, "-movflags", "+faststart")
 
@@ -1334,7 +1356,7 @@ func GenerateStaticThumbnail(ctx context.Context, videoPath string, position int
 	log.Info().Str("videoPath", videoPath).Str("position", strconv.Itoa(position)).Str("thumbnailPath", thumbnailPath).Str("resolution", resolution).Msg("generating static thumbnail")
 	// placing -ss 1 before the input is faster
 	// https://stackoverflow.com/questions/27568254/how-to-extract-1-screenshot-for-a-video-with-ffmpeg-at-a-given-time
-	ffmpegArgs := []string{"-y", "-hide_banner", "-ss", strconv.Itoa(position), "-i", videoPath, "-vframes", "1", "-update", "1"}
+	ffmpegArgs := []string{"-y", "-hide_banner", "-protocol_whitelist", "file,pipe", "-ss", strconv.Itoa(position), "-i", videoPath, "-vframes", "1", "-update", "1"}
 	if resolution != "" {
 		ffmpegArgs = append(ffmpegArgs, "-s", resolution)
 	}

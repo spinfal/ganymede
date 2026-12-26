@@ -1374,6 +1374,8 @@ type ChannelMutation struct {
 	name                  *string
 	display_name          *string
 	image_path            *string
+	platform              *utils.VideoPlatform
+	ext_login             *string
 	retention             *bool
 	retention_days        *int64
 	addretention_days     *int64
@@ -1652,6 +1654,91 @@ func (m *ChannelMutation) OldImagePath(ctx context.Context) (v string, err error
 // ResetImagePath resets all changes to the "image_path" field.
 func (m *ChannelMutation) ResetImagePath() {
 	m.image_path = nil
+}
+
+// SetPlatform sets the "platform" field.
+func (m *ChannelMutation) SetPlatform(up utils.VideoPlatform) {
+	m.platform = &up
+}
+
+// Platform returns the value of the "platform" field in the mutation.
+func (m *ChannelMutation) Platform() (r utils.VideoPlatform, exists bool) {
+	v := m.platform
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPlatform returns the old "platform" field's value of the Channel entity.
+// If the Channel object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMutation) OldPlatform(ctx context.Context) (v utils.VideoPlatform, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPlatform is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPlatform requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPlatform: %w", err)
+	}
+	return oldValue.Platform, nil
+}
+
+// ResetPlatform resets all changes to the "platform" field.
+func (m *ChannelMutation) ResetPlatform() {
+	m.platform = nil
+}
+
+// SetExtLogin sets the "ext_login" field.
+func (m *ChannelMutation) SetExtLogin(s string) {
+	m.ext_login = &s
+}
+
+// ExtLogin returns the value of the "ext_login" field in the mutation.
+func (m *ChannelMutation) ExtLogin() (r string, exists bool) {
+	v := m.ext_login
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExtLogin returns the old "ext_login" field's value of the Channel entity.
+// If the Channel object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChannelMutation) OldExtLogin(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExtLogin is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExtLogin requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExtLogin: %w", err)
+	}
+	return oldValue.ExtLogin, nil
+}
+
+// ClearExtLogin clears the value of the "ext_login" field.
+func (m *ChannelMutation) ClearExtLogin() {
+	m.ext_login = nil
+	m.clearedFields[channel.FieldExtLogin] = struct{}{}
+}
+
+// ExtLoginCleared returns if the "ext_login" field was cleared in this mutation.
+func (m *ChannelMutation) ExtLoginCleared() bool {
+	_, ok := m.clearedFields[channel.FieldExtLogin]
+	return ok
+}
+
+// ResetExtLogin resets all changes to the "ext_login" field.
+func (m *ChannelMutation) ResetExtLogin() {
+	m.ext_login = nil
+	delete(m.clearedFields, channel.FieldExtLogin)
 }
 
 // SetRetention sets the "retention" field.
@@ -2030,7 +2117,7 @@ func (m *ChannelMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ChannelMutation) Fields() []string {
-	fields := make([]string, 0, 9)
+	fields := make([]string, 0, 11)
 	if m.ext_id != nil {
 		fields = append(fields, channel.FieldExtID)
 	}
@@ -2042,6 +2129,12 @@ func (m *ChannelMutation) Fields() []string {
 	}
 	if m.image_path != nil {
 		fields = append(fields, channel.FieldImagePath)
+	}
+	if m.platform != nil {
+		fields = append(fields, channel.FieldPlatform)
+	}
+	if m.ext_login != nil {
+		fields = append(fields, channel.FieldExtLogin)
 	}
 	if m.retention != nil {
 		fields = append(fields, channel.FieldRetention)
@@ -2074,6 +2167,10 @@ func (m *ChannelMutation) Field(name string) (ent.Value, bool) {
 		return m.DisplayName()
 	case channel.FieldImagePath:
 		return m.ImagePath()
+	case channel.FieldPlatform:
+		return m.Platform()
+	case channel.FieldExtLogin:
+		return m.ExtLogin()
 	case channel.FieldRetention:
 		return m.Retention()
 	case channel.FieldRetentionDays:
@@ -2101,6 +2198,10 @@ func (m *ChannelMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldDisplayName(ctx)
 	case channel.FieldImagePath:
 		return m.OldImagePath(ctx)
+	case channel.FieldPlatform:
+		return m.OldPlatform(ctx)
+	case channel.FieldExtLogin:
+		return m.OldExtLogin(ctx)
 	case channel.FieldRetention:
 		return m.OldRetention(ctx)
 	case channel.FieldRetentionDays:
@@ -2147,6 +2248,20 @@ func (m *ChannelMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetImagePath(v)
+		return nil
+	case channel.FieldPlatform:
+		v, ok := value.(utils.VideoPlatform)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPlatform(v)
+		return nil
+	case channel.FieldExtLogin:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExtLogin(v)
 		return nil
 	case channel.FieldRetention:
 		v, ok := value.(bool)
@@ -2243,6 +2358,9 @@ func (m *ChannelMutation) ClearedFields() []string {
 	if m.FieldCleared(channel.FieldExtID) {
 		fields = append(fields, channel.FieldExtID)
 	}
+	if m.FieldCleared(channel.FieldExtLogin) {
+		fields = append(fields, channel.FieldExtLogin)
+	}
 	if m.FieldCleared(channel.FieldRetentionDays) {
 		fields = append(fields, channel.FieldRetentionDays)
 	}
@@ -2262,6 +2380,9 @@ func (m *ChannelMutation) ClearField(name string) error {
 	switch name {
 	case channel.FieldExtID:
 		m.ClearExtID()
+		return nil
+	case channel.FieldExtLogin:
+		m.ClearExtLogin()
 		return nil
 	case channel.FieldRetentionDays:
 		m.ClearRetentionDays()
@@ -2285,6 +2406,12 @@ func (m *ChannelMutation) ResetField(name string) error {
 		return nil
 	case channel.FieldImagePath:
 		m.ResetImagePath()
+		return nil
+	case channel.FieldPlatform:
+		m.ResetPlatform()
+		return nil
+	case channel.FieldExtLogin:
+		m.ResetExtLogin()
 		return nil
 	case channel.FieldRetention:
 		m.ResetRetention()
@@ -14130,21 +14257,23 @@ func (m *TwitchCategoryMutation) ResetEdge(name string) error {
 // UserMutation represents an operation that mutates the User nodes in the graph.
 type UserMutation struct {
 	config
-	op            Op
-	typ           string
-	id            *uuid.UUID
-	sub           *string
-	username      *string
-	password      *string
-	oauth         *bool
-	role          *utils.Role
-	webhook       *string
-	updated_at    *time.Time
-	created_at    *time.Time
-	clearedFields map[string]struct{}
-	done          bool
-	oldValue      func(context.Context) (*User, error)
-	predicates    []predicate.User
+	op                    Op
+	typ                   string
+	id                    *uuid.UUID
+	sub                   *string
+	username              *string
+	password              *string
+	session_generation    *int64
+	addsession_generation *int64
+	oauth                 *bool
+	role                  *utils.Role
+	webhook               *string
+	updated_at            *time.Time
+	created_at            *time.Time
+	clearedFields         map[string]struct{}
+	done                  bool
+	oldValue              func(context.Context) (*User, error)
+	predicates            []predicate.User
 }
 
 var _ ent.Mutation = (*UserMutation)(nil)
@@ -14385,6 +14514,62 @@ func (m *UserMutation) ResetPassword() {
 	delete(m.clearedFields, user.FieldPassword)
 }
 
+// SetSessionGeneration sets the "session_generation" field.
+func (m *UserMutation) SetSessionGeneration(i int64) {
+	m.session_generation = &i
+	m.addsession_generation = nil
+}
+
+// SessionGeneration returns the value of the "session_generation" field in the mutation.
+func (m *UserMutation) SessionGeneration() (r int64, exists bool) {
+	v := m.session_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSessionGeneration returns the old "session_generation" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldSessionGeneration(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSessionGeneration is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSessionGeneration requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSessionGeneration: %w", err)
+	}
+	return oldValue.SessionGeneration, nil
+}
+
+// AddSessionGeneration adds i to the "session_generation" field.
+func (m *UserMutation) AddSessionGeneration(i int64) {
+	if m.addsession_generation != nil {
+		*m.addsession_generation += i
+	} else {
+		m.addsession_generation = &i
+	}
+}
+
+// AddedSessionGeneration returns the value that was added to the "session_generation" field in this mutation.
+func (m *UserMutation) AddedSessionGeneration() (r int64, exists bool) {
+	v := m.addsession_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSessionGeneration resets all changes to the "session_generation" field.
+func (m *UserMutation) ResetSessionGeneration() {
+	m.session_generation = nil
+	m.addsession_generation = nil
+}
+
 // SetOauth sets the "oauth" field.
 func (m *UserMutation) SetOauth(b bool) {
 	m.oauth = &b
@@ -14612,7 +14797,7 @@ func (m *UserMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserMutation) Fields() []string {
-	fields := make([]string, 0, 8)
+	fields := make([]string, 0, 9)
 	if m.sub != nil {
 		fields = append(fields, user.FieldSub)
 	}
@@ -14621,6 +14806,9 @@ func (m *UserMutation) Fields() []string {
 	}
 	if m.password != nil {
 		fields = append(fields, user.FieldPassword)
+	}
+	if m.session_generation != nil {
+		fields = append(fields, user.FieldSessionGeneration)
 	}
 	if m.oauth != nil {
 		fields = append(fields, user.FieldOauth)
@@ -14651,6 +14839,8 @@ func (m *UserMutation) Field(name string) (ent.Value, bool) {
 		return m.Username()
 	case user.FieldPassword:
 		return m.Password()
+	case user.FieldSessionGeneration:
+		return m.SessionGeneration()
 	case user.FieldOauth:
 		return m.Oauth()
 	case user.FieldRole:
@@ -14676,6 +14866,8 @@ func (m *UserMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldUsername(ctx)
 	case user.FieldPassword:
 		return m.OldPassword(ctx)
+	case user.FieldSessionGeneration:
+		return m.OldSessionGeneration(ctx)
 	case user.FieldOauth:
 		return m.OldOauth(ctx)
 	case user.FieldRole:
@@ -14715,6 +14907,13 @@ func (m *UserMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPassword(v)
+		return nil
+	case user.FieldSessionGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSessionGeneration(v)
 		return nil
 	case user.FieldOauth:
 		v, ok := value.(bool)
@@ -14758,13 +14957,21 @@ func (m *UserMutation) SetField(name string, value ent.Value) error {
 // AddedFields returns all numeric fields that were incremented/decremented during
 // this mutation.
 func (m *UserMutation) AddedFields() []string {
-	return nil
+	var fields []string
+	if m.addsession_generation != nil {
+		fields = append(fields, user.FieldSessionGeneration)
+	}
+	return fields
 }
 
 // AddedField returns the numeric value that was incremented/decremented on a field
 // with the given name. The second boolean return value indicates that this field
 // was not set, or was not defined in the schema.
 func (m *UserMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case user.FieldSessionGeneration:
+		return m.AddedSessionGeneration()
+	}
 	return nil, false
 }
 
@@ -14773,6 +14980,13 @@ func (m *UserMutation) AddedField(name string) (ent.Value, bool) {
 // type.
 func (m *UserMutation) AddField(name string, value ent.Value) error {
 	switch name {
+	case user.FieldSessionGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSessionGeneration(v)
+		return nil
 	}
 	return fmt.Errorf("unknown User numeric field %s", name)
 }
@@ -14829,6 +15043,9 @@ func (m *UserMutation) ResetField(name string) error {
 		return nil
 	case user.FieldPassword:
 		m.ResetPassword()
+		return nil
+	case user.FieldSessionGeneration:
+		m.ResetSessionGeneration()
 		return nil
 	case user.FieldOauth:
 		m.ResetOauth()

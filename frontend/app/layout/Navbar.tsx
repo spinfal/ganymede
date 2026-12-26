@@ -12,13 +12,15 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { setUserLocale } from '../services/locale';
 import { useTranslations } from 'next-intl';
-import { env } from 'next-runtime-env';
+import { env } from '@/app/lib/runtimeEnv';
 
 interface NavLink {
   link: string;
   label: string;
   auth?: boolean;
   role?: UserRole;
+  /** Server-rendered route outside the Next.js app; use full navigation. */
+  external?: boolean;
   links?: NavLink[];
 }
 
@@ -54,7 +56,7 @@ export function Navbar() {
     },
     { link: '/playlists', label: t('links.playlists') },
     { link: '/queue', label: t('links.queue'), auth: true, role: UserRole.Editor },
-    { link: '/riverui//', label: t('links.tasks'), auth: true, role: UserRole.Editor },
+    { link: '/riverui/', label: t('links.tasks'), auth: true, role: UserRole.Admin, external: true },
     {
       link: '#',
       label: t('adminLinks.admin'),
@@ -80,7 +82,7 @@ export function Navbar() {
   const handleLogout = async () => {
     try {
       await authLogout(); // server-side logout to clear session and cookies
-      logout(); // clear store
+      logout(); // clear store and cached queries/mutations
       router.push("/");
     } catch (error) {
       console.error(t('errorLoggingOut'), error);
@@ -129,6 +131,14 @@ export function Navbar() {
         );
       }
 
+      if (link.external) {
+        return (
+          <a key={link.label} href={link.link} className={className}>
+            {link.label}
+          </a>
+        );
+      }
+
       return (
         <Link key={link.label} href={link.link} className={className}>
           {link.label}
@@ -161,6 +171,14 @@ export function Navbar() {
               </div>
             </Collapse>
           </div>
+        );
+      }
+
+      if (link.external) {
+        return (
+          <a key={link.label} href={link.link} className={className} onClick={closeDrawer}>
+            {link.label}
+          </a>
         );
       }
 

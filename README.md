@@ -31,6 +31,7 @@ Ganymede allows archiving of past streams (VODs) and live streams with a real-ti
 - 'Watched channels'
   - Allows watching channels for archiving past broadcasts and live streams. Includes advanced filtering options.
 - Twitch VOD/Livestream support.
+- Kick livestream support (live video and chat; see [Supported Platforms](#supported-platforms)).
 - Full VOD, Channel, and User management.
 - Custom post-download video FFmpeg parameters.
 - Custom chat render parameters.
@@ -39,6 +40,37 @@ Ganymede allows archiving of past streams (VODs) and live streams with a real-ti
 - Recoverable queue system.
 - Playback / progress saving.
 - Playlists.
+
+## Supported Platforms
+
+| Feature                                   | Twitch | Kick |
+| ----------------------------------------- | :----: | :--: |
+| Live stream video                         |   ✅   |  ✅  |
+| Live chat                                 |   ✅   |  ✅  |
+| Past broadcasts (VODs)                    |   ✅   |  ❌  |
+| Clips                                     |   ✅   |  ❌  |
+| Watched channels: live streams            |   ✅   |  ✅  |
+| Watched channels: VODs and clips          |   ✅   |  ❌  |
+| Live title and category filters           |   ✅   | ✅ ¹ |
+| Title and thumbnail updates while live    |   ✅   |  ✅  |
+| Category chapters for live archives       |   ✅   |  ✅  |
+| Chat playback                             |   ✅   |  ✅  |
+| Platform emotes and badges                |   ✅   |  ✅  |
+| 7TV, BTTV and FFZ emotes                  |   ✅   |  ❌  |
+| Chat rendering to video                   |   ✅   |  ❌  |
+| Live stream proxies                       |   ✅   |  ❌  |
+
+¹ Categories are matched by name. The category list comes from Twitch; type a name to add a Kick-only category.
+
+### Kick
+
+Kick channels can be added from **Admin → Channels → Add** by choosing the Kick platform and entering the channel slug (`kick.com/<slug>`), then watched like any other channel. No credentials are required.
+
+- Live streams are captured with the same FFmpeg/HLS pipeline as Twitch; live chat (with emotes and badges embedded for offline playback) is recorded from Kick's chat websocket.
+- Mature (18+) streams are recorded as well; Kick serves their playback and chat without a login.
+- Kick VODs and clips are not archived, and chat rendering to video (TwitchDownloader) is not available for Kick.
+- Kick exposes no public API for playback or chat, so Ganymede uses the same web endpoints as kick.com and Streamlink. Changes on Kick's side may require an update; failures only affect Kick channels.
+- A Kick channel whose name already exists as a Twitch channel is stored as `<slug>_kick` with its own folder. Add the Twitch channel first when both exist; the reverse order is rejected with an explanatory error.
 
 ## Documentation
 
@@ -83,6 +115,8 @@ Copy your existing settings and host and container paths into `.env` before star
 
 Single-quote passwords containing `$` in `.env` to prevent Compose interpolation. For example, write `DB_PASS='pa$word'` to preserve the literal password `pa$word`.
 
+The bundled Compose database image uses PostgreSQL 17. A PostgreSQL 14 data directory cannot be opened directly by PostgreSQL 17; back it up with `pg_dump`, restore into a fresh volume, or run `pg_upgrade` before recreating the database container.
+
 PostgreSQL is no longer published on host port 4801. If host access is needed, add a `compose.override.yaml` with a port mapping, preferably bound to localhost, and attach PostgreSQL to the default network as well as its internal database network:
 
 ```yaml
@@ -123,6 +157,16 @@ If your storage does not support `chown`, such as an NFS or SMB mount (e.g. True
 
 A configuration file is generate on initial start of Ganymede. By default the configuration is at `/data/config/config.json`. See the [config.go](https://github.com/Zibbp/ganymede/blob/main/internal/config/config.go) file for a full list of configuration settings. Most of the settings can be configured in the Web UI by navigating to Admin > Settings.
 
+### Security defaults
+
+- The initial `admin` account uses the default password `ganymede`; change it immediately after first login.
+- New-user registration is disabled by default (`registration_enabled` in Admin > Settings). Enable it only when you intend to allow sign-ups.
+- Session cookies are `HttpOnly` and `SameSite=Lax`; behind HTTPS (including `X-Forwarded-Proto: https`) they use the `Secure` `__Host-session` prefix. Terminate TLS at a reverse proxy for any non-local deployment.
+- Cross-origin credentialed requests are restricted to `CORS_ALLOWED_ORIGINS`; the default is same-origin only. Mutating browser requests rely on `SameSite` cookies plus the allowlist rather than a separate CSRF token.
+- Notification webhook/Apprise destinations reject loopback, link-local, and private network targets unless `ALLOW_PRIVATE_NOTIFICATION_URLS=true`.
+- Config and notification secrets are masked in API responses and preserved when unchanged on update. Sensitive config changes and API key scope escalations require administrator privileges.
+- API and media responses include baseline security headers; the web server's strict CSP/headers are emitted by the Next.js app and the bundled nginx config disables directory listings.
+
 ### Environment Variables
 
 The `.env.example` file documents the Compose settings and common environment variables. Below is a list of environment variables and their descriptions. See the [env.go](https://github.com/Zibbp/ganymede/blob/main/internal/config/env.go) file for a full list of all environment variables and their default values.
@@ -149,6 +193,9 @@ In the Compose example, `GANYMEDE_PORT` sets the host port for the web interface
 | `DB_SSL`                                | Whether to use SSL. Default: `disable`. See [DB SSL](https://github.com/Zibbp/ganymede/wiki/DB-SSL) for more information.                                                                                   |
 | `DB_SSL_ROOT_CERT`                      | _Optional_ Path to DB SSL root certificate. See [DB SSL](https://github.com/Zibbp/ganymede/wiki/DB-SSL) for more information.                                                                               |
 | `DB_MAX_CONNS`                          | _Optional_ Caps each Postgres pool. API and worker each open 2 pools, and the worker's task queue holds 1 more connection outside its pool, so the total is at most 4 × value + 1 (`5` allows 21). Low values queue requests under load. Minimum `2`. Default: library defaults. |
+| `CORS_ALLOWED_ORIGINS`                  | _Optional_ Comma-separated browser origins allowed to make credentialed cross-origin requests (for example `http://localhost:3000`). Empty disables cross-origin browser access.                            |
+| `TRUSTED_PROXIES`                       | _Optional_ Comma-separated proxy IPs/CIDRs trusted for `X-Forwarded-For` client IP extraction. Empty uses the direct socket peer address.                                                                   |
+| `ALLOW_PRIVATE_NOTIFICATION_URLS`       | _Optional_ Set `true` only if notification webhooks must target private/loopback hosts. Default `false` blocks SSRF targets including cloud metadata.                                                       |
 | `TWITCH_CLIENT_ID`                      | Twitch application client ID.                                                                                                                                                                               |
 | `TWITCH_CLIENT_SECRET`                  | Twitch application client secret.                                                                                                                                                                           |
 | `OAUTH_ENABLED`                         | _Optional_ Wether OAuth is enabled `true` or `false`. Must have the other OAuth variables set if this is enabled.                                                                                           |
@@ -165,10 +212,10 @@ In the Compose example, `GANYMEDE_PORT` sets the host port for the web interface
 | `LIVE_ARCHIVE_STALL_TIMEOUT_SECONDS`    | Seconds without FFmpeg media progress before a live capture is stopped. Default: `180`; values below `30` use the default.                                                                                  |
 | `SHOW_SSO_LOGIN_BUTTON`                 | Frontend: `true/false` Show a "login via sso" button on the login page (defaults to false).                                                                                                                 |
 | `FORCE_SSO_AUTH`                        | Frontend: `true/false` Force users to login via SSO by bypassing the login page (defaults to false).                                                                                                        |
-| `REQUIRE_LOGIN`                         | Frontend: `true/false` Require users to be logged in to view videos (defaults to false).                                                                                                                    |
+| `REQUIRE_LOGIN`                         | `true/false` Require users to be logged in to view videos (defaults to false). Enforced by the API/media server as well as the UI when enabled.                                                           |
 | `SHOW_LOCALE_BUTTON`                    | Frontend: `true/false` Show the locale/language button on the navbar (defaults to true).                                                                                                                    |
 | `DEFAULT_LOCALE`                        | Frontend: Sets the default locale/language. Must be the short code of the language. Example: `en` for English, `de` for German.                                                                             |
-| `FORCE_LOGIN`                           | Frontend: `true/false` Force require users to login to view any page (defaults to false).                                                                                                                   |
+| `FORCE_LOGIN`                           | `true/false` Force require users to login to view any page (defaults to false). Enforced by the API/media server as well as the UI when enabled.                                                           |
 
 ##### DB
 

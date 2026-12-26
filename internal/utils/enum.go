@@ -338,10 +338,11 @@ type VideoPlatform string
 const (
 	PlatformTwitch  VideoPlatform = "twitch"
 	PlatformYoutube VideoPlatform = "youtube"
+	PlatformKick    VideoPlatform = "kick"
 )
 
 func (VideoPlatform) Values() (kinds []string) {
-	for _, s := range []VideoPlatform{PlatformTwitch, PlatformYoutube} {
+	for _, s := range []VideoPlatform{PlatformTwitch, PlatformYoutube, PlatformKick} {
 		kinds = append(kinds, string(s))
 	}
 	return
@@ -367,14 +368,19 @@ func (VodType) Values() (kinds []string) {
 type VideoSort string
 
 const (
-	SortDate       VideoSort = "date"        // streamed at / published at / upload date
-	SortViews      VideoSort = "views"       // views from platform
-	SortLocalViews VideoSort = "local_views" // views from Ganymede
-	SortCreated    VideoSort = "created"     // when the vod was created in Ganymede
+	SortDate        VideoSort = "date"        // streamed at / published at / upload date
+	SortViews       VideoSort = "views"       // views from platform
+	SortLocalViews  VideoSort = "local_views" // views from Ganymede
+	SortCreated     VideoSort = "created"     // when the vod was created in Ganymede
+	SortTitle       VideoSort = "title"       // vod title
+	SortType        VideoSort = "type"        // vod type
+	SortLocked      VideoSort = "locked"      // locked flag
+	SortStorageSize VideoSort = "storage_size_bytes"
+	SortChannel     VideoSort = "channel" // channel display name
 )
 
 func (VideoSort) Values() (kinds []string) {
-	for _, s := range []VideoSort{SortDate, SortViews, SortLocalViews, SortCreated} {
+	for _, s := range []VideoSort{SortDate, SortViews, SortLocalViews, SortCreated, SortTitle, SortType, SortLocked, SortStorageSize, SortChannel} {
 		kinds = append(kinds, string(s))
 	}
 	return
