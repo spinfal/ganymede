@@ -905,6 +905,7 @@
     "chatJumpToTimestamp": "Jump to {timestamp}",
     "chatEventGeneric": "Event",
     "chatEventSub": "Sub",
+    "chatSubscriberBadge": "Subscriber",
     "chatEventResub": "Resub",
     "chatEventGiftSub": "Gift Sub",
     "chatEventGiftBomb": "Gift Bomb",
