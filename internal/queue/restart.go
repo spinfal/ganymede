@@ -63,7 +63,15 @@ func (s *Service) RestartQueueTask(ctx context.Context, input StartQueueTaskInpu
 			return err
 		}
 
+		if statusTask == utils.TaskDownloadThumbnail && q.TaskVideoDownload != utils.Pending {
+			// The capture already started, so continuing would download it again.
+			input.Continue = false
+		}
 		stages := affectedRestartStages(q, input.TaskName)
+		if statusTask == utils.TaskDownloadThumbnail && !input.Continue {
+			// Nothing downstream reads the thumbnail, so a lone retry may run beside the capture.
+			stages = stages[:1]
+		}
 		kinds := make([]string, 0, len(stages))
 		for _, stage := range stages {
 			kinds = append(kinds, stage.kind)

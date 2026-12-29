@@ -26,7 +26,7 @@ func TestEveryWorkerHasItsConfiguredTimeout(t *testing.T) {
 		{"watchdog", (&tasks.WatchdogWorker{}).Timeout(nil), time.Minute},
 		{"create directory", (&tasks.CreateDirectoryWorker{}).Timeout(nil), time.Minute},
 		{"save video info", (&tasks.SaveVideoInfoWorker{}).Timeout(nil), time.Minute},
-		{"download thumbnail", (&tasks.DownloadTumbnailsWorker{}).Timeout(nil), time.Minute},
+		{"download thumbnail", (&tasks.DownloadTumbnailsWorker{}).Timeout(nil), 5 * time.Minute},
 		{"download video", (&tasks.DownloadVideoWorker{}).Timeout(nil), 49 * time.Hour},
 		{"post-process video", (&tasks.PostProcessVideoWorker{}).Timeout(nil), 24 * time.Hour},
 		{"move video", (&tasks.MoveVideoWorker{}).Timeout(nil), 24 * time.Hour},

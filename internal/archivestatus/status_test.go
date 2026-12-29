@@ -50,7 +50,7 @@ func TestCompletionWithOptionalChat(t *testing.T) {
 }
 
 func TestPreparationFailurePreventsCompletion(t *testing.T) {
-	for _, task := range []string{"folder", "info", "thumbnail"} {
+	for _, task := range []string{"folder", "info"} {
 		for _, archiveChat := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/chat=%t", task, archiveChat), func(t *testing.T) {
 				q := ent.Queue{ArchiveChat: archiveChat, TaskVideoDownload: utils.Success, TaskVideoConvert: utils.Success, TaskVideoMove: utils.Success}
@@ -59,13 +59,24 @@ func TestPreparationFailurePreventsCompletion(t *testing.T) {
 					q.TaskVodCreateFolder = utils.Failed
 				case "info":
 					q.TaskVodSaveInfo = utils.Failed
-				case "thumbnail":
-					q.TaskVodDownloadThumbnail = utils.Failed
 				}
 				require.Equal(t, utils.ArchiveFailed, FromQueue(&q))
 				q.TaskChatDownload, q.TaskChatMove = utils.Success, utils.Success
 				require.Equal(t, utils.ArchiveFailed, FromQueue(&q))
 			})
 		}
+	}
+}
+
+func TestThumbnailIsOptional(t *testing.T) {
+	for _, thumb := range []utils.TaskStatus{utils.Pending, utils.Running, utils.Failed, utils.Success} {
+		t.Run(string(thumb), func(t *testing.T) {
+			q := ent.Queue{TaskVodDownloadThumbnail: thumb}
+			require.Equal(t, utils.ArchiveQueued, FromQueue(&q))
+			q.TaskVideoDownload = utils.Running
+			require.Equal(t, utils.ArchiveRunning, FromQueue(&q))
+			q.TaskVideoDownload, q.TaskVideoConvert, q.TaskVideoMove = utils.Success, utils.Success, utils.Success
+			require.Equal(t, utils.ArchiveCompleted, FromQueue(&q))
+		})
 	}
 }

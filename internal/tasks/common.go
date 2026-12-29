@@ -3,7 +3,10 @@ package tasks
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +17,7 @@ import (
 	"github.com/zibbp/ganymede/ent/vod"
 	"github.com/zibbp/ganymede/internal/chapter"
 	"github.com/zibbp/ganymede/internal/config"
+	"github.com/zibbp/ganymede/internal/database"
 	"github.com/zibbp/ganymede/internal/exec"
 	"github.com/zibbp/ganymede/internal/platform"
 	"github.com/zibbp/ganymede/internal/storagetemplate"
@@ -223,7 +227,13 @@ func (w SaveVideoInfoWorker) Work(ctx context.Context, job *river.Job[SaveVideoI
 
 	next := []transactionalJob{}
 	if job.Args.Continue {
-		next = append(next, transactionalJob{Args: &DownloadThumbnailArgs{Continue: true, Input: nextArchiveInput(job.Args.Input)}})
+		// The thumbnail is optional, so it runs beside the capture rather than before it.
+		next = append(next, transactionalJob{Args: &DownloadThumbnailArgs{Continue: false, Input: nextArchiveInput(job.Args.Input)}})
+		capture, err := archiveCaptureJobs(ctx, store, dbItems, job.Args.Input)
+		if err != nil {
+			return err
+		}
+		next = append(next, capture...)
 	}
 	err = setQueueStatusAndEnqueue(ctx, store, QueueStatusInput{
 		Status:  utils.Success,
@@ -261,12 +271,13 @@ func (args DownloadThumbnailArgs) InsertOpts() river.InsertOpts {
 	}
 }
 
+// A slow archive mount can hold a thumbnail write for minutes. Nothing waits
+// on this job, so it may take that long.
 func (w *DownloadTumbnailsWorker) Timeout(job *river.Job[DownloadThumbnailArgs]) time.Duration {
-	return 1 * time.Minute
+	return 5 * time.Minute
 }
 
-// kickThumbnailTimeout bounds each optional Kick thumbnail download within the
-// one-minute job timeout.
+// kickThumbnailTimeout bounds each optional Kick thumbnail download.
 const kickThumbnailTimeout = 15 * time.Second
 
 func liveThumbnailURL(ctx context.Context, provider platform.Platform, ch *ent.Channel) (string, error) {
@@ -298,6 +309,10 @@ func (w DownloadTumbnailsWorker) Work(ctx context.Context, job *river.Job[Downlo
 		return err
 	}
 
+	if job.Args.Continue {
+		return handOffChainedThumbnail(ctx, store, job.Args.Input)
+	}
+
 	// set queue status to running
 	err = setQueueStatus(ctx, store.Client, QueueStatusInput{
 		Status:  utils.Running,
@@ -318,9 +333,63 @@ func (w DownloadTumbnailsWorker) Work(ctx context.Context, job *river.Job[Downlo
 		return err
 	}
 
+	status := utils.Success
+	if err := saveThumbnails(ctx, platformService, dbItems); err != nil {
+		var noStream platform.ErrorNoStreamsFound
+		if !errors.As(err, &noStream) {
+			return fmt.Errorf("save thumbnails: %w", err)
+		}
+		// A retry cannot fetch a live thumbnail once the stream ends. The typed
+		// error must not reach the error handler, which treats it as a phantom
+		// stream and deletes the archive.
+		log.Warn().Err(err).Str("queue_id", job.Args.Input.QueueId.String()).Str("vod_id", dbItems.Video.ID.String()).Msg("stream ended before its thumbnail was saved")
+		status = utils.Failed
+	}
+
+	err = setQueueStatus(ctx, store.Client, QueueStatusInput{
+		Status:  status,
+		QueueId: job.Args.Input.QueueId,
+		Task:    utils.TaskDownloadThumbnail,
+	})
+	if err != nil {
+		return err
+	}
+
+	// check if tasks are done
+	if err := checkIfTasksAreDone(ctx, store.Client, job.Args.Input); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// handOffChainedThumbnail serves a thumbnail job that still precedes the
+// capture (a restart with continue, or one queued before thumbnails ran beside
+// it). It starts the capture and reruns the thumbnail as a separate job, so a
+// thumbnail failure can never hold the capture back.
+func handOffChainedThumbnail(ctx context.Context, store *database.Database, input ArchiveVideoInput) error {
+	dbItems, err := getDatabaseItems(ctx, store.Client, input.QueueId)
+	if err != nil {
+		return err
+	}
+	capture, err := archiveCaptureJobs(ctx, store, dbItems, input)
+	if err != nil {
+		return err
+	}
+	next := append([]transactionalJob{{Args: &DownloadThumbnailArgs{Continue: false, Input: nextArchiveInput(input)}}}, capture...)
+	return setQueueStatusAndEnqueue(ctx, store, QueueStatusInput{
+		Status:  utils.Pending,
+		QueueId: input.QueueId,
+		Task:    utils.TaskDownloadThumbnail,
+	}, next...)
+}
+
+// saveThumbnails fetches the full and web thumbnails for an archive.
+func saveThumbnails(ctx context.Context, platformService platform.Platform, dbItems *GetDatabaseItemsResponse) error {
 	var thumbnailUrl string
 	var fullResThumbnailUrl string
 	var webResThumbnailUrl string
+	var err error
 
 	// create the correct URL for each thumbnail type
 	if dbItems.Queue.LiveArchive {
@@ -349,87 +418,99 @@ func (w DownloadTumbnailsWorker) Work(ctx context.Context, job *river.Job[Downlo
 		webResThumbnailUrl = replaceThumbnailPlaceholders(thumbnailUrl, "640", "360", dbItems.Queue.LiveArchive)
 	}
 
+	thumbnails := []struct{ url, path string }{
+		{fullResThumbnailUrl, dbItems.Video.ThumbnailPath},
+		{webResThumbnailUrl, dbItems.Video.WebThumbnailPath},
+	}
+	prefix := dbItems.Video.ID.String()
 	if dbItems.Channel.Platform == utils.PlatformKick {
-		// Kick thumbnails come from an unofficial CDN; never let them block
-		// the capture that follows in the chain.
-		for _, t := range []struct{ url, path string }{
-			{fullResThumbnailUrl, dbItems.Video.ThumbnailPath},
-			{webResThumbnailUrl, dbItems.Video.WebThumbnailPath},
-		} {
+		// Kick thumbnails come from an unofficial CDN, so failures are logged and skipped.
+		for _, t := range thumbnails {
 			if t.url == "" {
-				log.Warn().Str("queue_id", job.Args.Input.QueueId.String()).Msg("kick stream has no thumbnail; skipping")
+				log.Warn().Str("queue_id", dbItems.Queue.ID.String()).Msg("kick stream has no thumbnail; skipping")
 				continue
 			}
-			// A short child deadline leaves the job time to enqueue the capture.
 			thumbCtx, cancel := context.WithTimeout(ctx, kickThumbnailTimeout)
-			if err := utils.DownloadAndSaveFile(thumbCtx, t.url, t.path); err != nil {
-				log.Warn().Err(err).Str("queue_id", job.Args.Input.QueueId.String()).Msg("failed to download kick thumbnail; continuing")
-			} else if err := exec.EnsureImageMatchesExtension(thumbCtx, t.path); err != nil {
-				log.Warn().Err(err).Str("queue_id", job.Args.Input.QueueId.String()).Msg("failed to convert kick thumbnail")
+			if err := saveThumbnail(thumbCtx, t.url, t.path, prefix); err != nil {
+				log.Warn().Err(err).Str("queue_id", dbItems.Queue.ID.String()).Msg("failed to download kick thumbnail; continuing")
 			}
 			cancel()
 		}
-	} else {
-		err = utils.DownloadAndSaveFile(ctx, fullResThumbnailUrl, dbItems.Video.ThumbnailPath)
-		if err != nil {
-			return err
-		}
-		err = utils.DownloadAndSaveFile(ctx, webResThumbnailUrl, dbItems.Video.WebThumbnailPath)
-		if err != nil {
+		return ctx.Err()
+	}
+	for _, t := range thumbnails {
+		if err := saveThumbnail(ctx, t.url, t.path, prefix); err != nil {
 			return err
 		}
 	}
-
-	next := []transactionalJob{}
-	if job.Args.Continue {
-		if dbItems.Queue.LiveArchive {
-			next = append(next, transactionalJob{Args: &DownloadLiveVideoArgs{Continue: true, Input: nextArchiveInput(job.Args.Input)}})
-
-			// Check if channel has a live edge
-			// If so queue a job to update the live stream metadata if enabled
-			hasLive, err := store.Client.Channel.Query().Where(entChannel.ID(dbItems.Channel.ID)).QueryLive().Exist(ctx)
-			if err != nil {
-				return err
-			}
-
-			if hasLive {
-				// Queue live stream metadata update job for in the future if the channel has it enabled
-				watchedChannel, err := dbItems.Channel.QueryLive().First(ctx)
-				if err != nil {
-					return err
-				}
-				if watchedChannel.UpdateMetadataMinutes > 0 {
-					next = append(next, transactionalJob{
-						Args: &UpdateLiveStreamMetadataArgs{Continue: false, Input: nextArchiveInput(job.Args.Input)},
-						Opts: &river.InsertOpts{ScheduledAt: time.Now().Add(time.Duration(watchedChannel.UpdateMetadataMinutes) * time.Minute)},
-					})
-				}
-			}
-
-		} else {
-			next = append(next, transactionalJob{Args: &DownloadVideoArgs{Continue: true, Input: nextArchiveInput(job.Args.Input)}})
-
-			// download chat if needed
-			if dbItems.Queue.ArchiveChat {
-				next = append(next, transactionalJob{Args: &DownloadChatArgs{Continue: true, Input: nextArchiveInput(job.Args.Input)}})
-			}
-		}
-	}
-	err = setQueueStatusAndEnqueue(ctx, store, QueueStatusInput{
-		Status:  utils.Success,
-		QueueId: job.Args.Input.QueueId,
-		Task:    utils.TaskDownloadThumbnail,
-	}, next...)
-	if err != nil {
-		return err
-	}
-
-	// check if tasks are done
-	if err := checkIfTasksAreDone(ctx, store.Client, job.Args.Input); err != nil {
-		return err
-	}
-
 	return nil
+}
+
+// saveThumbnail downloads into TEMP_DIR and then moves the finished file into
+// place, so a slow archive mount never holds the download open.
+func saveThumbnail(ctx context.Context, url, dest, prefix string) error {
+	tmp, err := os.CreateTemp(config.GetEnvConfig().TempDir, prefix+"-thumbnail-*"+filepath.Ext(dest))
+	if err != nil {
+		return fmt.Errorf("create temp thumbnail: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp thumbnail: %w", err)
+	}
+	// CreateTemp makes the file private; a same-filesystem move would keep that.
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		return fmt.Errorf("set temp thumbnail mode: %w", err)
+	}
+	defer func() {
+		if err := os.Remove(tmpPath); err != nil && !os.IsNotExist(err) {
+			log.Debug().Err(err).Str("path", tmpPath).Msg("failed to remove temp thumbnail")
+		}
+	}()
+
+	if err := utils.DownloadAndSaveFile(ctx, url, tmpPath); err != nil {
+		return err
+	}
+	if err := exec.EnsureImageMatchesExtension(ctx, tmpPath); err != nil {
+		log.Warn().Err(err).Str("path", dest).Msg("failed to convert thumbnail; saving it as downloaded")
+	}
+	if err := utils.MoveFile(ctx, tmpPath, dest); err != nil {
+		return fmt.Errorf("move thumbnail into place: %w", err)
+	}
+	return nil
+}
+
+// archiveCaptureJobs returns the video and chat branch that follows an
+// archive's preparation stages.
+func archiveCaptureJobs(ctx context.Context, store *database.Database, dbItems *GetDatabaseItemsResponse, input ArchiveVideoInput) ([]transactionalJob, error) {
+	next := []transactionalJob{}
+	if !dbItems.Queue.LiveArchive {
+		next = append(next, transactionalJob{Args: &DownloadVideoArgs{Continue: true, Input: nextArchiveInput(input)}})
+		if dbItems.Queue.ArchiveChat {
+			next = append(next, transactionalJob{Args: &DownloadChatArgs{Continue: true, Input: nextArchiveInput(input)}})
+		}
+		return next, nil
+	}
+
+	next = append(next, transactionalJob{Args: &DownloadLiveVideoArgs{Continue: true, Input: nextArchiveInput(input)}})
+
+	// A watched channel may schedule a metadata refresh partway into the stream.
+	hasLive, err := store.Client.Channel.Query().Where(entChannel.ID(dbItems.Channel.ID)).QueryLive().Exist(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if hasLive {
+		watchedChannel, err := dbItems.Channel.QueryLive().First(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if watchedChannel.UpdateMetadataMinutes > 0 {
+			next = append(next, transactionalJob{
+				Args: &UpdateLiveStreamMetadataArgs{Continue: false, Input: nextArchiveInput(input)},
+				Opts: &river.InsertOpts{ScheduledAt: time.Now().Add(time.Duration(watchedChannel.UpdateMetadataMinutes) * time.Minute)},
+			})
+		}
+	}
+	return next, nil
 }
 
 // //////////////////////////////

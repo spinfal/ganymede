@@ -32,9 +32,12 @@ func ChatDone(q *ent.Queue) bool {
 }
 
 // FromQueue summarizes the pipeline; task errors remain available on the queue.
+// The thumbnail is optional and retried beside the capture, so it neither fails
+// nor holds back an archive. A thumbnail refresh on a finished archive must also
+// not reopen it.
 func FromQueue(q *ent.Queue) utils.ArchiveStatus {
 	for _, status := range []utils.TaskStatus{
-		q.TaskVodCreateFolder, q.TaskVodSaveInfo, q.TaskVodDownloadThumbnail,
+		q.TaskVodCreateFolder, q.TaskVodSaveInfo,
 		q.TaskVideoDownload, q.TaskVideoConvert, q.TaskVideoMove,
 	} {
 		if status == utils.Failed {
