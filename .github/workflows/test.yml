@@ -29,9 +29,16 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Disable secret tests for pull requests
-        if: ${{ github.event_name == 'pull_request' }}
-        run: echo "SKIP_SECRET_TESTS=true" >> "$GITHUB_ENV"
+      # Pull requests never receive the secrets, and a fork may not define them.
+      - name: Disable secret tests without Twitch credentials
+        env:
+          TWITCH_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.TWITCH_CLIENT_ID || '' }}
+          TWITCH_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.TWITCH_CLIENT_SECRET || '' }}
+        run: |
+          if [ -z "$TWITCH_CLIENT_ID" ] || [ -z "$TWITCH_CLIENT_SECRET" ]; then
+            echo "SKIP_SECRET_TESTS=true" >> "$GITHUB_ENV"
+            echo "::notice::Twitch credentials are not set; skipping tests that need them."
+          fi
 
       - name: Build test docker image
         id: docker_build_test_image
